@@ -1,5 +1,6 @@
-import { and, campaigns, campaignTargets, contacts, eq, sql } from '@wa/db';
-import { queryAsUser } from '@/server/session';
+import { and, campaigns, campaignTargets, contacts, eq, sql, withUser } from '@wa/db';
+import { database } from '@/server/context';
+import { requireUser } from '@/server/session';
 import { SSE_HEARTBEAT_MS, SSE_MAX_DURATION_MS } from '@/server/sse';
 
 /**
@@ -38,12 +39,13 @@ interface Snapshot {
 }
 
 export async function GET(
-  _request: Request,
+  request: Request,
   { params }: { params: Promise<{ id: string }> },
 ): Promise<Response> {
   const { id } = await params;
 
-  const initial = await read(id);
+  const { userId } = await requireUser();
+  const initial = await read(id, userId);
   if (!initial) return new Response('Not found', { status: 404 });
 
   const encoder = new TextEncoder();
@@ -70,9 +72,10 @@ export async function GET(
       const finish = (): void => {
         if (closed) return;
         closed = true;
-        if (poll) clearInterval(poll);
+        if (poll) clearTimeout(poll);
         if (heartbeat) clearInterval(heartbeat);
         if (deadline) clearTimeout(deadline);
+        request.signal.removeEventListener('abort', finish);
         try {
           controller.close();
         } catch {
@@ -83,13 +86,16 @@ export async function GET(
       last = JSON.stringify(initial);
       send('progress', initial);
 
-      poll = setInterval(() => {
-        void (async () => {
-          const snapshot = await read(id).catch(() => null);
-          if (!snapshot) return finish();
+      request.signal.addEventListener('abort', finish);
 
-          const serialised = JSON.stringify(snapshot);
-          if (serialised === last) return;
+      const tick = async (): Promise<void> => {
+        if (closed) return;
+        const snapshot = await read(id, userId).catch(() => null);
+        if (closed) return;
+        if (!snapshot) return finish();
+
+        const serialised = JSON.stringify(snapshot);
+        if (serialised !== last) {
           last = serialised;
           send('progress', snapshot);
 
@@ -99,10 +105,12 @@ export async function GET(
             snapshot.status === 'cancelled' ||
             snapshot.status === 'failed'
           ) {
-            finish();
+            return finish();
           }
-        })();
-      }, POLL_MS);
+        }
+        poll = setTimeout(() => void tick(), POLL_MS);
+      };
+      poll = setTimeout(() => void tick(), POLL_MS);
 
       heartbeat = setInterval(() => {
         if (closed) return;
@@ -117,7 +125,7 @@ export async function GET(
     },
 
     cancel() {
-      if (poll) clearInterval(poll);
+      if (poll) clearTimeout(poll);
       if (heartbeat) clearInterval(heartbeat);
       if (deadline) clearTimeout(deadline);
     },
@@ -133,8 +141,8 @@ export async function GET(
   });
 }
 
-async function read(campaignId: string): Promise<Snapshot | null> {
-  return queryAsUser(async (tx, userId) => {
+async function read(campaignId: string, userId: string): Promise<Snapshot | null> {
+  return withUser(database(), userId, async (tx) => {
     const rows = await tx
       .select({
         status: campaigns.status,

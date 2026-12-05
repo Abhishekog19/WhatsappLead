@@ -1,6 +1,7 @@
 import QRCode from 'qrcode';
-import { and, eq, isNull, waSessions } from '@wa/db';
-import { queryAsUser } from '@/server/session';
+import { and, eq, isNull, waSessions, withUser } from '@wa/db';
+import { database } from '@/server/context';
+import { requireUser } from '@/server/session';
 import { SSE_HEARTBEAT_MS, SSE_MAX_DURATION_MS } from '@/server/sse';
 
 /**
@@ -41,14 +42,16 @@ interface Snapshot {
 }
 
 export async function GET(
-  _request: Request,
+  request: Request,
   { params }: { params: Promise<{ id: string }> },
 ): Promise<Response> {
   const { id } = await params;
 
-  // Authorise once, up front. queryAsUser redirects a guest, and row-level
+  // Authorise once, up front. requireUser redirects a guest, and row-level
   // security means another user's id simply returns nothing.
-  const initial = await read(id);
+  const { userId } = await requireUser();
+  const qr = qrRenderer();
+  const initial = await read(id, userId, qr);
   if (!initial) {
     return new Response('Not found', { status: 404 });
   }
@@ -78,9 +81,10 @@ export async function GET(
       const finish = (): void => {
         if (closed) return;
         closed = true;
-        if (timer) clearInterval(timer);
+        if (timer) clearTimeout(timer);
         if (heartbeat) clearInterval(heartbeat);
         if (deadline) clearTimeout(deadline);
+        request.signal.removeEventListener('abort', finish);
         try {
           controller.close();
         } catch {
@@ -91,13 +95,16 @@ export async function GET(
       lastSerialised = JSON.stringify(initial);
       send('status', initial);
 
-      timer = setInterval(() => {
-        void (async () => {
-          const snapshot = await read(id).catch(() => null);
-          if (!snapshot) return finish();
+      request.signal.addEventListener('abort', finish);
 
-          const serialised = JSON.stringify(snapshot);
-          if (serialised === lastSerialised) return;
+      const poll = async (): Promise<void> => {
+        if (closed) return;
+        const snapshot = await read(id, userId, qr).catch(() => null);
+        if (closed) return;
+        if (!snapshot) return finish();
+
+        const serialised = JSON.stringify(snapshot);
+        if (serialised !== lastSerialised) {
           lastSerialised = serialised;
           send('status', snapshot);
 
@@ -108,10 +115,12 @@ export async function GET(
             snapshot.status === 'banned' ||
             snapshot.status === 'logged_out'
           ) {
-            finish();
+            return finish();
           }
-        })();
-      }, POLL_MS);
+        }
+        timer = setTimeout(() => void poll(), POLL_MS);
+      };
+      timer = setTimeout(() => void poll(), POLL_MS);
 
       // Comment frames keep intermediaries from treating the idle stream as
       // dead. They are ignored by EventSource.
@@ -129,7 +138,7 @@ export async function GET(
     },
 
     cancel() {
-      if (timer) clearInterval(timer);
+      if (timer) clearTimeout(timer);
       if (heartbeat) clearInterval(heartbeat);
       if (deadline) clearTimeout(deadline);
     },
@@ -145,8 +154,12 @@ export async function GET(
   });
 }
 
-async function read(sessionId: string): Promise<Snapshot | null> {
-  return queryAsUser(async (tx, userId) => {
+async function read(
+  sessionId: string,
+  userId: string,
+  qr: (payload: string | null) => Promise<string | null>,
+): Promise<Snapshot | null> {
+  return withUser(database(), userId, async (tx) => {
     const rows = await tx
       .select({
         status: waSessions.status,
@@ -177,11 +190,24 @@ async function read(sessionId: string): Promise<Snapshot | null> {
       linkMethod: row.linkMethod,
       pairingCode: row.pairingCode,
       pairingCodeExpiresAt: row.pairingCodeExpiresAt?.toISOString() ?? null,
-      qrImage: row.qrPayload ? await renderQr(row.qrPayload) : null,
+      qrImage: await qr(row.qrPayload),
       qrExpiresAt: row.qrExpiresAt?.toISOString() ?? null,
       lastError: row.lastError,
     };
   });
+}
+
+function qrRenderer(): (payload: string | null) => Promise<string | null> {
+  let lastPayload: string | null = null;
+  let lastImage: string | null = null;
+  return async (payload) => {
+    if (!payload) return null;
+    if (payload !== lastPayload) {
+      lastImage = await renderQr(payload);
+      lastPayload = payload;
+    }
+    return lastImage;
+  };
 }
 
 /**

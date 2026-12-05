@@ -103,7 +103,7 @@ export const maintainSessions: Job = {
           status: schema.waSessions.status,
           phoneE164: schema.waSessions.phoneE164,
           linkMethod: schema.waSessions.linkMethod,
-          credsEncrypted: schema.waSessions.credsEncrypted,
+          hasCreds: sql<boolean>`${schema.waSessions.credsEncrypted} is not null`,
         })
         .from(schema.waSessions)
         .where(
@@ -153,9 +153,10 @@ export const maintainSessions: Job = {
       lastAttemptAt.set(session.id, Date.now());
 
       // Linked already: reconnect with the stored credentials.
-      if (session.credsEncrypted && isLinkedStatus(session.status)) {
+      if (session.hasCreds && isLinkedStatus(session.status)) {
         try {
-          await ctx.wa.resume(session);
+          const credsEncrypted = await loadCreds(ctx, session.id);
+          await ctx.wa.resume({ id: session.id, userId: session.userId, credsEncrypted });
           summary.resumed += 1;
         } catch (err) {
           ctx.log.error('failed to resume session', {
@@ -195,7 +196,7 @@ export const maintainSessions: Job = {
         ctx.log.info('started linking handshake', {
           sessionId: session.id,
           method: session.linkMethod,
-          restart: session.credsEncrypted !== null,
+          restart: session.hasCreds,
         });
       } catch (err) {
         ctx.log.error('failed to start linking', {
@@ -235,10 +236,22 @@ export const maintainSessions: Job = {
       if (!wantedIds.has(id)) lastAttemptAt.delete(id);
     }
 
-    const changed = Object.values(summary).some((n) => n > 0);
+    const changed =
+      summary.linked + summary.resumed + summary.released + summary.dropped > 0;
     return changed ? { ...summary, open: ctx.wa.size } : undefined;
   },
 };
+
+async function loadCreds(ctx: WorkerContext, sessionId: string): Promise<string | null> {
+  const rows = await asSystem(ctx.db, async (tx) =>
+    tx
+      .select({ credsEncrypted: schema.waSessions.credsEncrypted })
+      .from(schema.waSessions)
+      .where(eq(schema.waSessions.id, sessionId))
+      .limit(1),
+  );
+  return rows[0]?.credsEncrypted ?? null;
+}
 
 /** Statuses that mean credentials exist and a socket should just reconnect. */
 function isLinkedStatus(status: string): boolean {
