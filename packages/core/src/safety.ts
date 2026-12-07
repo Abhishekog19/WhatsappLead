@@ -113,8 +113,8 @@ export const DEFAULT_PACING = {
   minDelayMs: 25_000,
   maxDelayMs: 55_000,
   batchSize: 15,
-  minBatchPauseMs: 45 * 60 * 1_000,
-  maxBatchPauseMs: 90 * 60 * 1_000,
+  minBatchPauseMs: 10 * 60 * 1_000,
+  maxBatchPauseMs: 20 * 60 * 1_000,
   minTypingMs: 2_000,
   maxTypingMs: 5_000,
 } as const;

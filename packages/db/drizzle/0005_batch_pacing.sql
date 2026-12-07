@@ -1,0 +1,1 @@
+ALTER TABLE settings ALTER COLUMN min_batch_pause_ms SET DEFAULT 600000; ALTER TABLE settings ALTER COLUMN max_batch_pause_ms SET DEFAULT 1200000; UPDATE settings SET min_batch_pause_ms=600000, max_batch_pause_ms=1200000, batch_size=15;

@@ -36,6 +36,13 @@
       "when": 1792063121874,
       "tag": "0004_restart_correctness",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796636000000,
+      "tag": "0005_batch_pacing",
+      "breakpoints": true
     }
   ]
 }

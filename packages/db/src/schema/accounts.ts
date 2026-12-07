@@ -49,8 +49,8 @@ export const settings = pgTable('settings', {
   minDelayMs: integer('min_delay_ms').notNull().default(25_000),
   maxDelayMs: integer('max_delay_ms').notNull().default(55_000),
   batchSize: integer('batch_size').notNull().default(15),
-  minBatchPauseMs: integer('min_batch_pause_ms').notNull().default(45 * 60 * 1_000),
-  maxBatchPauseMs: integer('max_batch_pause_ms').notNull().default(90 * 60 * 1_000),
+  minBatchPauseMs: integer('min_batch_pause_ms').notNull().default(10 * 60 * 1_000),
+  maxBatchPauseMs: integer('max_batch_pause_ms').notNull().default(20 * 60 * 1_000),
   simulateTyping: boolean('simulate_typing').notNull().default(true),
 
   // --- Send window ---------------------------------------------------------

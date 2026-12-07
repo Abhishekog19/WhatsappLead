@@ -2,7 +2,6 @@ import { and, eq, sql } from 'drizzle-orm';
 import {
   effectiveCap,
   isWithinSendWindow,
-  jitterBatchSize,
   nextBatchPauseMs,
   nextDelayMs,
   pickVariant,
@@ -296,7 +295,7 @@ async function runOneCampaign(
 
 function seedPacer(campaign: RunnableCampaign): PacerState {
   return {
-    batchTarget: jitterBatchSize(campaign.batchSize),
+    batchTarget: campaign.batchSize,
     quietUntil: 0,
   };
 }
@@ -326,11 +325,22 @@ async function advancePacer(
   pacer: PacerState,
   campaign: RunnableCampaign,
 ): Promise<void> {
-  const sentInBatch = campaign.batchSentCount + 1;
+  // Derive today's progress from durable dispatch records in the user's timezone.
+  // This also resets partial batches across midnight and survives restarts.
+  const sentToday = await asSystem(ctx.db, async (tx) => {
+    const rows = await tx.execute<{ n: number }>(sql`
+      select count(*)::int as n from campaign_targets
+      where campaign_id = ${campaign.campaignId}
+        and dispatch_started_at >= date_trunc('day', now() at time zone ${campaign.timezone})
+          at time zone ${campaign.timezone}
+    `);
+    return Number(rows[0]?.n ?? 0);
+  });
+  const sentInBatch = (sentToday % campaign.batchSize) + 1;
 
   if (sentInBatch >= pacer.batchTarget) {
     const pause = nextBatchPauseMs(campaign);
-    pacer.batchTarget = jitterBatchSize(campaign.batchSize);
+    pacer.batchTarget = campaign.batchSize;
     await asSystem(ctx.db, async (tx) => {
       await tx
         .update(schema.campaigns)
