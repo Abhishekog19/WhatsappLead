@@ -1,3 +1,4 @@
+import { SendCountdown } from './send-countdown';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { and, campaigns, contactLists, desc, eq, templates, waSessions } from '@wa/db';
@@ -10,6 +11,7 @@ export default async function CampaignsPage() {
     tx
       .select({
         id: campaigns.id,
+        nextSendAt: campaigns.nextSendAt,
         name: campaigns.name,
         status: campaigns.status,
         totalTargets: campaigns.totalTargets,
@@ -98,6 +100,7 @@ export default async function CampaignsPage() {
                     {c.totalTargets.toLocaleString()}
                   </p>
 
+                  {c.status === 'running' && done < c.totalTargets ? <SendCountdown nextSendAt={c.nextSendAt?.toISOString() ?? null} /> : null}
                   {c.status === 'paused' && c.pauseReason ? (
                     <p className="mt-1 text-xs text-amber-700 dark:text-amber-300">
                       {c.pauseReason}

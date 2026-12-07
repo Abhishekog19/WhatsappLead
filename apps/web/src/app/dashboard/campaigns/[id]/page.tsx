@@ -1,3 +1,4 @@
+import { SendCountdown } from '../send-countdown';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
@@ -245,6 +246,8 @@ export default async function CampaignPage({
           </p>
         </div>
       ) : null}
+
+      {c.status === 'running' && remaining > 0 ? <SendCountdown nextSendAt={c.nextSendAt?.toISOString() ?? null} /> : null}
 
       <CampaignControls
         campaignId={c.id}
